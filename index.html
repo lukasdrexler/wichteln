@@ -64,6 +64,15 @@ button:disabled{opacity:.5;cursor:default}
 .hello p{margin:0;font-size:18px}.hello b{font:700 28px Caveat,cursive}
 .hello button{color:var(--ink)}
 footer{font-size:14px;color:var(--mute);padding-top:0}
+details.admin{background:#ffffff10;border-radius:14px;padding:4px 18px;margin-top:40px}
+details.admin summary{cursor:pointer;min-height:44px;display:flex;align-items:center;color:var(--mute);font-weight:600}
+details.admin[open]{padding-bottom:18px}
+details.admin input{max-width:280px}
+.adm{list-style:none;padding:0;margin:8px 0 16px}.adm li{padding:6px 0;border-bottom:1px solid #ffffff1a;display:flex;justify-content:space-between;gap:10px}
+.adm small{color:var(--mute)}
+.warn{background:#d9b45a26;border-left:4px solid var(--gold);padding:10px 14px;border-radius:6px;margin:0 0 14px}
+details.admin .err{color:#ff9aa8}
+details.admin button.ghost{color:var(--ink)}
 [hidden]{display:none!important}
 @media(max-width:600px){.row,.two{grid-template-columns:minmax(0,1fr)}.slot{width:108px}.slot b{font-size:22px}}
 </style>
@@ -72,7 +81,7 @@ footer{font-size:14px;color:var(--mute);padding-top:0}
 <header class="band hero">
   <div class="wrap">
     <h1 id="titel">Familien-Wichteln</h1>
-    <p class="mute">Trag deinen Namen und deine Wünsche ein. Sobald alle dabei sind, wird automatisch ausgelost – niemand zieht sich selbst.</p>
+    <p class="mute">Trag deinen Namen und deine Wünsche ein. Sobald alle dabei sind, startet der Organisator die Auslosung – niemand zieht sich selbst.</p>
   </div>
   <ul class="slots" id="slots" aria-label="Wer schon dabei ist"></ul>
   <p class="count" id="count">Lade …</p>
@@ -105,7 +114,7 @@ footer{font-size:14px;color:var(--mute);padding-top:0}
         <button type="submit" id="joinBtn">Eintragen</button>
         <p class="msg" id="joinMsg"></p>
       </form>
-      <div class="note" id="fullNote" hidden><p style="margin:0">Alle Plätze sind schon vergeben. Wenn du dabei sein solltest, melde dich oben mit deinem Namen an.</p></div>
+      <div class="note" id="fullNote" hidden><p style="margin:0">Die Auslosung ist schon gelaufen, neu eintragen geht nicht mehr. Wenn du schon dabei bist, melde dich oben mit deinem Namen an.</p></div>
     </div>
 
     <!-- Angemeldet -->
@@ -124,6 +133,32 @@ footer{font-size:14px;color:var(--mute);padding-top:0}
         <p class="msg" id="msg"></p>
       </form>
     </div>
+
+    <!-- Verwaltung -->
+    <details class="admin" id="admin" hidden>
+      <summary>Verwaltung (für den Organisator)</summary>
+      <form id="adSetForm" novalidate hidden>
+        <p>Es gibt noch kein Admin-Passwort. Lege jetzt eins fest. Wer es kennt, kann die Auslosung starten.</p>
+        <div class="field"><label for="adNew">Neues Admin-Passwort (mind. 6 Zeichen)</label><input id="adNew" type="password" autocomplete="new-password"></div>
+        <div class="field"><label for="adNew2">Passwort wiederholen</label><input id="adNew2" type="password" autocomplete="new-password"></div>
+        <button type="submit">Passwort festlegen</button>
+      </form>
+      <form id="adLoginForm" novalidate hidden>
+        <div class="field"><label for="adPw">Admin-Passwort</label><input id="adPw" type="password" autocomplete="current-password"></div>
+        <button type="submit">Als Organisator anmelden</button>
+      </form>
+      <div id="adPanel" hidden>
+        <p id="adStatus"></p>
+        <div id="adWarn"></div>
+        <ul class="adm" id="adList"></ul>
+        <div class="acts">
+          <button type="button" id="adDraw"></button>
+          <button type="button" class="ghost" id="adUndo" hidden></button>
+          <button type="button" class="ghost" id="adLogout">Admin abmelden</button>
+        </div>
+      </div>
+      <p class="msg" id="adMsg"></p>
+    </details>
   </div>
 </main>
 <footer class="band"><div class="wrap">
@@ -135,13 +170,16 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const safeUrl = u => /^https?:\/\/\S+$/i.test(u || '') ? u : '';
 const plural = (n, a, b) => n + ' ' + (n === 1 ? a : b);
-const fatal = t => {const f = $('fatal'); f.hidden = false; f.textContent = t; $('count').textContent = ''; $('auth').hidden = true; $('inside').hidden = true};
-const store = {get(){try{return JSON.parse(localStorage.getItem('wichteln-login'))}catch{return null}}, set(v){try{v ? localStorage.setItem('wichteln-login', JSON.stringify(v)) : localStorage.removeItem('wichteln-login')}catch{}}};
+const fatal = t => {const f = $('fatal'); f.hidden = false; f.textContent = t; $('count').textContent = ''; $('auth').hidden = true; $('inside').hidden = true; $('admin').hidden = true};
+const mkStore = key => ({get(){try{return JSON.parse(localStorage.getItem(key))}catch{return null}}, set(v){try{v ? localStorage.setItem(key, JSON.stringify(v)) : localStorage.removeItem(key)}catch{}}});
+const store = mkStore('wichteln-login'), adStore = mkStore('wichteln-admin');
+const hex = buf => [...new Uint8Array(buf)].map(x => x.toString(16).padStart(2, '0')).join('');
 
 let fs, db, C;
 let parts = [], loaded = false, login = null, draft = [], dirty = false, saving = false, revealed = false, pickId = null;
+let draw = null, adminDoc = null, adminLoaded = false, adminKey = adStore.get(), busy = false, confirmAct = null, lastRunde = null;
 
-/* ---------- Auslosung: aus Teilnehmer-IDs + Runde berechnet, für alle gleich ---------- */
+/* ---------- Auslosung: aus der gespeicherten Teilnehmerliste + Runde berechnet, für alle gleich ---------- */
 function hash(s){let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0}
 function rng(seed){return()=>{seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
 function derange(ids, salt){
@@ -155,47 +193,47 @@ function derange(ids, salt){
   }
   return null;
 }
-async function pinHash(id, pin){
-  const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(id + ':' + pin));
-  return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+async function pinHash(id, pin){ return hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(id + ':' + pin))) }
+async function adHash(pw, salt){
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveBits']);
+  return hex(await crypto.subtle.deriveBits({name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode(salt), iterations: 150000}, k, 256));
 }
-const size = () => C.anzahl;
-const isDrawn = () => parts.length >= size();
+const isDrawn = () => !!(draw && draw.aktiv);
 const me = () => login && parts.find(p => p.id === login.id);
+const isAdmin = () => !!(adminDoc && adminKey && adminKey === adminDoc.hash);
+const changedSinceDraw = () => isDrawn() && (draw.ids.length !== parts.length || parts.some(p => !draw.ids.includes(p.id)));
 
 /* ---------- Anzeige ---------- */
 function renderSlots(){
-  const n = Math.max(size(), parts.length), rot = [-3, 2, -1.5, 3, -2.5, 1.5];
-  let h = '';
-  for (let i = 0; i < n; i++){
-    const p = parts[i], r = rot[i % rot.length], mine = p && login && p.id === login.id;
-    h += p
-      ? `<li class="slot${mine ? ' me' : ''}" style="--r:${r}deg"><div class="tag"><b>${esc(p.name)}</b><small>${mine ? 'Du · ' : ''}${plural(p.wishes.length, 'Wunsch', 'Wünsche')}</small></div></li>`
-      : `<li class="slot empty" style="--r:${r}deg"><div class="tag"><b>frei</b><small>wartet …</small></div></li>`;
-  }
+  const rot = [-3, 2, -1.5, 3, -2.5, 1.5];
+  let h = parts.map((p, i) => {
+    const mine = login && p.id === login.id;
+    return `<li class="slot${mine ? ' me' : ''}" style="--r:${rot[i % 6]}deg"><div class="tag"><b>${esc(p.name)}</b><small>${mine ? 'Du · ' : ''}${plural(p.wishes.length, 'Wunsch', 'Wünsche')}</small></div></li>`;
+  }).join('');
+  if (!isDrawn()) h += `<li class="slot empty" style="--r:${rot[parts.length % 6]}deg"><div class="tag"><b>frei</b><small>wer fehlt noch?</small></div></li>`;
   $('slots').innerHTML = h;
-  $('count').textContent = isDrawn() ? 'Alle sind dabei – ausgelost!' : `${parts.length} von ${size()} sind dabei`;
+  $('count').textContent = isDrawn() ? 'Ausgelost! Viel Spaß beim Schenken.' : `${parts.length} dabei – die Auslosung startet der Organisator.`;
 }
 
 function renderAuth(){
-  const full = isDrawn();
   $('loginForm').hidden = !parts.length;
   $('names').innerHTML = parts.map(p => `<button type="button" data-pick="${esc(p.id)}" aria-pressed="${p.id === pickId}">${esc(p.name)}</button>`).join('');
   $('pinBox').hidden = !pickId;
-  $('joinForm').hidden = full;
-  $('fullNote').hidden = !full;
+  $('joinForm').hidden = isDrawn();
+  $('fullNote').hidden = !isDrawn();
 }
 
 function renderResult(){
   const el = $('result');
   if (!isDrawn()){
-    const left = size() - parts.length;
-    el.innerHTML = `<div class="note"><h2>Noch ${plural(left, 'Platz', 'Plätze')} frei</h2><p class="mute" style="margin:0">Sobald ${size()} Personen eingetragen sind, wird ausgelost. Dann siehst du hier, wen du beschenkst. Deine Wunschliste kannst du jederzeit ändern.</p></div>`;
+    el.innerHTML = `<div class="note"><h2>Noch nicht ausgelost</h2><p class="mute" style="margin:0">Sobald alle dabei sind, startet der Organisator die Auslosung. Dann siehst du hier, wen du beschenkst. Deine Wunschliste kannst du jederzeit ändern, auch nach der Auslosung.</p></div>`;
     return;
   }
-  const map = derange(parts.map(p => p.id), String(C.runde));
-  const t = map && parts.find(p => p.id === map[login.id]);
-  if (!t){el.innerHTML = '<div class="note"><p style="margin:0">Die Auslosung konnte nicht berechnet werden.</p></div>'; return}
+  if (!draw.ids.includes(login.id)){el.innerHTML = '<div class="note"><h2>Du warst bei der Auslosung nicht dabei</h2><p class="mute" style="margin:0">Du hast dich erst danach eingetragen. Sag dem Organisator Bescheid, dann kann er neu auslosen.</p></div>'; return}
+  const map = derange(draw.ids, draw.runde);
+  const tid = map && map[login.id], t = parts.find(p => p.id === tid);
+  if (!tid){el.innerHTML = '<div class="note"><p style="margin:0">Die Auslosung konnte nicht berechnet werden.</p></div>'; return}
+  if (!t){el.innerHTML = '<div class="note"><h2>Deine Person ist nicht mehr eingetragen</h2><p class="mute" style="margin:0">Sag dem Organisator Bescheid, dann kann er neu auslosen.</p></div>'; return}
   if (!revealed){
     el.innerHTML = `<div class="tag big"><div class="cover"><p class="lbl">Dein Wichtel-Los</p><div class="who" style="color:var(--pm)">Wer wohl?</div><button id="reveal" type="button">Aufdecken</button><p class="lbl" style="margin-top:12px">Schau, dass dir keiner über die Schulter guckt.</p></div></div>`;
     return;
@@ -212,6 +250,31 @@ function renderWishes(){
     : '<li class="mute">Noch keine Wünsche. Füge unten den ersten hinzu.</li>';
 }
 
+function renderAdmin(){
+  $('admin').hidden = !adminLoaded;
+  if (!adminLoaded) return;
+  const a = isAdmin();
+  $('adSetForm').hidden = !!adminDoc;
+  $('adLoginForm').hidden = !adminDoc || a;
+  $('adPanel').hidden = !a;
+  if (!a) return;
+  $('adStatus').textContent = isDrawn()
+    ? `Ausgelost unter ${plural(draw.ids.length, 'Person', 'Personen')}. Neu eintragen ist gesperrt.`
+    : `${plural(parts.length, 'Person ist', 'Personen sind')} eingetragen. Noch nicht ausgelost.`;
+  $('adWarn').innerHTML = changedSinceDraw() ? '<p class="warn">Die Teilnehmerliste hat sich seit der Auslosung geändert. Bitte neu auslosen, damit alle ein passendes Los haben.</p>' : '';
+  $('adList').innerHTML = parts.length
+    ? parts.map(p => `<li><span>${esc(p.name)}</span><small>${plural(p.wishes.length, 'Wunsch', 'Wünsche')}${isDrawn() && !draw.ids.includes(p.id) ? ' · nicht in der Auslosung' : ''}</small></li>`).join('')
+    : '<li><small>Noch niemand eingetragen.</small></li>';
+  const d = $('adDraw'), u = $('adUndo');
+  d.textContent = isDrawn()
+    ? (confirmAct === 'neu' ? 'Wirklich neu auslosen? Alle bekommen ein neues Los.' : 'Neu auslosen')
+    : (confirmAct === 'los' ? `Wirklich jetzt unter ${parts.length} Personen auslosen?` : 'Jetzt auslosen');
+  d.disabled = busy || parts.length < 2;
+  u.hidden = !isDrawn();
+  u.textContent = confirmAct === 'zurueck' ? 'Wirklich zurücknehmen?' : 'Auslosung zurücknehmen';
+  u.disabled = busy;
+}
+
 function render(){
   if (!loaded) return;
   renderSlots();
@@ -225,18 +288,19 @@ function render(){
     $('save').textContent = saving ? 'Speichert …' : 'Wunschliste speichern';
     renderResult();
   } else renderAuth();
+  renderAdmin();
 }
 const say = (id, t, err) => {$(id).textContent = t; $(id).className = 'msg' + (err ? ' err' : '')};
 const errText = e => /permission/i.test(e && (e.code || e.message) || '') ? 'Speichern wurde abgelehnt (Firebase-Regeln). Bitte dem Organisator Bescheid geben.' : 'Speichern hat nicht geklappt. Bitte Internetverbindung prüfen und nochmal versuchen.';
 
-/* ---------- Aktionen ---------- */
+/* ---------- Aktionen Teilnehmer ---------- */
 async function join(){
   const name = $('joinName').value.trim().replace(/\s+/g, ' '), pin = $('joinPin').value.trim(), pin2 = $('joinPin2').value.trim();
   if (!name) return say('joinMsg', 'Bitte gib deinen Namen ein.', true);
   if (parts.some(p => p.name.toLowerCase() === name.toLowerCase())) return say('joinMsg', 'Diesen Namen gibt es schon. Wenn du das bist, melde dich oben an – sonst wähle z. B. „Anna M.“.', true);
   if (!/^\d{4,8}$/.test(pin)) return say('joinMsg', 'Die PIN muss aus 4 bis 8 Ziffern bestehen.', true);
   if (pin !== pin2) return say('joinMsg', 'Die beiden PINs stimmen nicht überein.', true);
-  if (isDrawn()) return say('joinMsg', 'Leider sind schon alle Plätze vergeben.', true);
+  if (isDrawn()) return say('joinMsg', 'Die Auslosung ist schon gelaufen.', true);
   $('joinBtn').disabled = true; say('joinMsg', 'Trage ein …');
   try{
     const ref = fs.doc(fs.collection(db, 'teilnehmer'));
@@ -279,6 +343,43 @@ async function save(){
   saving = false; render();
 }
 
+/* ---------- Aktionen Organisator ---------- */
+async function adSet(){
+  const pw = $('adNew').value, pw2 = $('adNew2').value;
+  if (pw.length < 6) return say('adMsg', 'Das Passwort braucht mindestens 6 Zeichen.', true);
+  if (pw !== pw2) return say('adMsg', 'Die beiden Passwörter stimmen nicht überein.', true);
+  say('adMsg', 'Speichere …');
+  try{
+    const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
+    const h = await adHash(pw, salt);
+    await fs.setDoc(fs.doc(db, 'verwaltung', 'admin'), {hash: h, salt});
+    adminKey = h; adStore.set(h); $('adNew').value = $('adNew2').value = '';
+    say('adMsg', 'Passwort festgelegt. Du bist als Organisator angemeldet.'); render();
+  }catch(e){say('adMsg', /permission/i.test(e.code || '') ? 'Es wurde bereits ein Passwort festgelegt. Lade die Seite neu und melde dich damit an.' : 'Das hat nicht geklappt. Bitte nochmal versuchen.', true)}
+}
+async function adLogin(){
+  say('adMsg', 'Prüfe …');
+  const h = await adHash($('adPw').value, adminDoc.salt);
+  if (h !== adminDoc.hash) return say('adMsg', 'Das Passwort stimmt nicht.', true);
+  adminKey = h; adStore.set(h); $('adPw').value = ''; say('adMsg', ''); render();
+}
+async function writeDraw(data, ok){
+  busy = true; confirmAct = null; renderAdmin();
+  try{ await fs.setDoc(fs.doc(db, 'verwaltung', 'auslosung'), {...data, at: Date.now()}); say('adMsg', ok) }
+  catch(e){ say('adMsg', errText(e), true) }
+  busy = false; render();
+}
+function adDraw(){
+  const act = isDrawn() ? 'neu' : 'los';
+  if (confirmAct !== act){confirmAct = act; say('adMsg', ''); renderAdmin(); return}
+  writeDraw({aktiv: true, ids: parts.map(p => p.id), runde: hex(crypto.getRandomValues(new Uint8Array(8)))},
+    act === 'neu' ? 'Neu ausgelost. Alle sehen jetzt ihr neues Los.' : 'Ausgelost! Alle sehen jetzt ihr Los.');
+}
+function adUndo(){
+  if (confirmAct !== 'zurueck'){confirmAct = 'zurueck'; say('adMsg', ''); renderAdmin(); return}
+  writeDraw({aktiv: false, ids: draw.ids, runde: draw.runde}, 'Auslosung zurückgenommen. Neu eintragen ist wieder möglich.');
+}
+
 document.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.pick){pickId = b.dataset.pick; say('loginMsg', ''); renderAuth(); $('loginPin').focus()}
@@ -287,10 +388,15 @@ document.addEventListener('click', e => {
   else if (b.id === 'reveal'){revealed = true; renderResult(); $('bigTag')?.classList.add('swing')}
   else if (b.id === 'hide'){revealed = false; renderResult()}
   else if (b.id === 'logout'){login = null; store.set(null); revealed = false; dirty = false; say('msg', ''); render()}
+  else if (b.id === 'adDraw') adDraw();
+  else if (b.id === 'adUndo') adUndo();
+  else if (b.id === 'adLogout'){adminKey = null; adStore.set(null); confirmAct = null; say('adMsg', ''); render()}
 });
 $('joinForm').addEventListener('submit', e => {e.preventDefault(); join()});
 $('loginForm').addEventListener('submit', e => {e.preventDefault(); doLogin()});
 $('editForm').addEventListener('submit', e => {e.preventDefault(); if (!saving) save()});
+$('adSetForm').addEventListener('submit', e => {e.preventDefault(); adSet()});
+$('adLoginForm').addEventListener('submit', e => {e.preventDefault(); adLogin()});
 document.addEventListener('keydown', e => {if (e.key === 'Enter' && (e.target.id === 'wt' || e.target.id === 'wu')){e.preventDefault(); addWish()}});
 
 /* ---------- Start ---------- */
@@ -310,7 +416,6 @@ try{ C = await loadConfig() }catch(e){ fatal(String(e)) }
 if (C){
   document.title = $('titel').textContent = C.titel || 'Familien-Wichteln';
   if (!C.firebaseConfig || /HIER-EINSETZEN/.test(JSON.stringify(C.firebaseConfig))) fatal('Fast geschafft: In config.js fehlen noch die Firebase-Zugangsdaten (Schritt 5 der Anleitung).');
-  else if (!(Number.isInteger(C.anzahl) && C.anzahl >= 2)) fatal('In config.js muss „anzahl“ eine ganze Zahl ab 2 sein.');
   else{
     try{
       const V = 'https://www.gstatic.com/firebasejs/13.3.0/';
@@ -323,19 +428,28 @@ if (C){
 }
 if (db){
   login = store.get();
-  renderSlots();
+  let gotParts = false, gotDraw = false;
+  const denied = e => {console.error(e); fatal(/permission/i.test(e.code || e.message || '') ? 'Die Datenbank verweigert den Zugriff. Bitte die Firestore-Regeln prüfen (Schritt 2 der Anleitung).' : 'Die Daten konnten nicht geladen werden. Bitte die Seite neu laden.')};
+  const ready = () => {if (gotParts && gotDraw){loaded = true; clearTimeout(timer)} render()};
   const timer = setTimeout(() => {if (!loaded) $('count').textContent = 'Die Daten sind noch nicht erreichbar … bitte einen Moment Geduld.'}, 10000);
   fs.onSnapshot(fs.collection(db, 'teilnehmer'), snap => {
-    clearTimeout(timer);
     parts = snap.docs.map(d => {const x = d.data() || {}; return {id: d.id, name: String(x.name || 'Ohne Namen').slice(0, 40), pin: String(x.pin || ''), wishes: Array.isArray(x.wishes) ? x.wishes.slice(0, 30).map(w => ({t: String(w?.t || '').slice(0, 200), l: String(w?.l || '').slice(0, 500)})) : [], at: +x.at || 0}})
       .sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
-    loaded = true;
-    if (login && me() && !revealed) pinHash(login.id, login.pin).then(h => {if (me() && h !== me().pin){login = null; store.set(null)} render()});
-    else render();
-  }, e => {
-    clearTimeout(timer); console.error(e);
-    fatal(/permission/i.test(e.code || e.message || '') ? 'Die Datenbank verweigert den Zugriff. Bitte die Firestore-Regeln prüfen (Schritt 2 der Anleitung).' : 'Die Teilnehmerliste konnte nicht geladen werden. Bitte die Seite neu laden.');
-  });
+    gotParts = true;
+    if (login && me()) pinHash(login.id, login.pin).then(h => {if (me() && h !== me().pin){login = null; store.set(null)} ready()});
+    else ready();
+  }, e => {clearTimeout(timer); denied(e)});
+  fs.onSnapshot(fs.doc(db, 'verwaltung', 'auslosung'), s => {
+    const x = s.exists() ? s.data() : null;
+    draw = x ? {aktiv: x.aktiv === true, ids: Array.isArray(x.ids) ? x.ids.map(String) : [], runde: String(x.runde || '')} : null;
+    if (draw && draw.runde !== lastRunde){ if (lastRunde !== null) revealed = false; lastRunde = draw.runde }
+    gotDraw = true; ready();
+  }, e => {clearTimeout(timer); denied(e)});
+  fs.onSnapshot(fs.doc(db, 'verwaltung', 'admin'), s => {
+    const x = s.exists() ? s.data() : null;
+    adminDoc = x && typeof x.hash === 'string' ? {hash: x.hash, salt: String(x.salt || '')} : null;
+    adminLoaded = true; render();
+  }, e => console.error(e));
 }
 </script>
 </body>
