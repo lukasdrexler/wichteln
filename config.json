@@ -7,12 +7,12 @@
 //    Ersetze den ganzen Block zwischen den geschweiften Klammern durch die
 //    Werte, die dir die Firebase-Konsole anzeigt (Schritt 3 der Anleitung).
 export const firebaseConfig = {
-  apiKey: "HIER-EINSETZEN",
-  authDomain: "HIER-EINSETZEN",
-  projectId: "HIER-EINSETZEN",
-  storageBucket: "HIER-EINSETZEN",
-  messagingSenderId: "HIER-EINSETZEN",
-  appId: "HIER-EINSETZEN"
+  apiKey: "AIzaSyAhMgQ2aOUC-xzyeLOea3xvE5dkT6b5BGI",
+  authDomain: "wichtel-app-97473.firebaseapp.com",
+  projectId: "wichtel-app-97473",
+  storageBucket: "wichtel-app-97473.firebasestorage.app",
+  messagingSenderId: "632141576213",
+  appId: "1:632141576213:web:cd1003587c946a4805361c"
 };
 
 // 2) Wie viele Personen machen mit?
