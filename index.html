@@ -127,7 +127,7 @@ footer{font-size:14px;color:var(--mute);padding-top:0}
   </div>
 </main>
 <footer class="band"><div class="wrap">
-  Die Auslosung ist ein zufälliges Derangement: Jeder beschenkt genau eine Person und wird von genau einer beschenkt, niemand sich selbst. Jeder sieht nur sein eigenes Los. Wer sich mit Technik auskennt, könnte trotzdem mehr herausfinden – Ehrensache: nicht schummeln.
+  Die Auslosung ist ein zufälliges Derangement: Jeder beschenkt genau eine Person und wird von genau einer beschenkt, niemand sich selbst. Jeder sieht nur sein eigenes Los.
 </div></footer>
 
 <script type="module">
@@ -294,7 +294,19 @@ $('editForm').addEventListener('submit', e => {e.preventDefault(); if (!saving) 
 document.addEventListener('keydown', e => {if (e.key === 'Enter' && (e.target.id === 'wt' || e.target.id === 'wu')){e.preventDefault(); addWish()}});
 
 /* ---------- Start ---------- */
-try{ C = await import('./config.js') }catch{ fatal('Die Datei config.js fehlt oder enthält einen Fehler. Bitte Schritt 5 der Anleitung prüfen.') }
+// config.js wird als Text geladen und selbst ausgewertet. So spielt es keine Rolle,
+// mit welchem Dateityp der Server sie ausliefert.
+async function loadConfig(){
+  let r;
+  try{ r = await fetch('./config.js', {cache: 'no-store'}) }catch{ throw 'Die Datei config.js konnte nicht geladen werden. Bitte Internetverbindung prüfen und neu laden.' }
+  if (!r.ok) throw `Die Datei config.js wurde nicht gefunden (Fehler ${r.status}). Sie muss genau „config.js“ heißen und direkt neben index.html liegen.`;
+  const src = (await r.text()).replace(/^﻿/, '').replace(/^\s*export\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/gm, 'out.$1 =');
+  const out = {};
+  try{ new Function('out', '"use strict";\n' + src)(out) }
+  catch(e){ throw `In config.js ist ein Tippfehler: ${e.message}. Meist fehlt ein Komma oder ein Anführungszeichen.` }
+  return out;
+}
+try{ C = await loadConfig() }catch(e){ fatal(String(e)) }
 if (C){
   document.title = $('titel').textContent = C.titel || 'Familien-Wichteln';
   if (!C.firebaseConfig || /HIER-EINSETZEN/.test(JSON.stringify(C.firebaseConfig))) fatal('Fast geschafft: In config.js fehlen noch die Firebase-Zugangsdaten (Schritt 5 der Anleitung).');
